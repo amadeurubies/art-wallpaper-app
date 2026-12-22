@@ -171,9 +171,9 @@ struct Downloads {
 
     // MARK: Things that happen while a painting is on its way
 
-    func pretend(_ m: AppModel) -> PretendDesktop { m.desktop as! PretendDesktop }
+    func pretend(_ m: AppModel) -> PretendDesktop { m.desktop.system as! PretendDesktop }
     /// Acts as someone choosing another wallpaper in System Settings.
-    func chooseElsewhere(_ m: AppModel) -> URL { let u = URL(fileURLWithPath: "/elsewhere/beach.jpg"); for s in NSScreen.screens { pretend(m).pictures[s.id] = u }; return u }
+    func chooseElsewhere(_ m: AppModel) -> URL { let u = URL(fileURLWithPath: "/elsewhere/\(UUID()).jpg"); pretend(m).choose(u); return u }
     func onDesktop(_ m: AppModel) -> Set<URL> { Set(pretend(m).pictures.values) }
 
     @Test func aPausedChangeStaysStoppedEvenIfItsDownloadFails() async throws {
@@ -212,7 +212,7 @@ struct Downloads {
         m.setHidden(m.current!, true); await eventually("settled") { !m.busy }; #expect(onDesktop(m) == [theirs])
         m.preferences.style.showLabel.toggle(); try await Task.sleep(for: .milliseconds(1000)); #expect(onDesktop(m) == [theirs])
         let w = m.own.first { !m.ratings.isHidden($0.id) }!; await show(m, w); #expect(!onDesktop(m).contains(theirs), "their own choice in the app still counts")
-        _ = chooseElsewhere(m); m.preferences.paused = false; await eventually("resuming brings the painting back") { !onDesktop(m).contains(theirs) }
+        let others = chooseElsewhere(m); m.preferences.paused = false; await eventually("resuming brings the painting back") { !onDesktop(m).contains(others) }
     }
 
     @Test func theTimerWaitsForAPersonsChoice() async throws {
@@ -231,7 +231,15 @@ struct Downloads {
         await eventually("their choice arrives") { m.current?.id == w.id && !m.busy }
         #expect(Museum.asked(w.image.path) == asked + 1, "the download must not start again")
         let screen = NSScreen.screens[0], expected = try await m.store.wallpaper(w, screen: ScreenSpec(screen, style: m.preferences.style), style: m.preferences.style)
-        await eventually("then the new style is drawn") { pretend(m).picture(on: screen) == expected }
+        await eventually("then the new style is drawn") { m.desktop.picture(on: screen) == expected.standardizedFileURL }
+    }
+
+    @Test func quickChangesLeaveTheRightPaintingUp() async throws {
+        defer { done() }
+        let m = try await model(own: 2), a = m.own[0], b = m.own[1]; await show(m, a); await show(m, b)
+        try await Task.sleep(for: .milliseconds(400)); let there = onDesktop(m)
+        await show(m, a); await show(m, b); #expect(onDesktop(m) == there, "macOS still reported b from before when b was asked for again")
+        m.previous(); await eventually("back") { m.current?.id == a.id && !m.busy }; #expect(onDesktop(m) != there)
     }
 
     @Test func goingBackKeepsTheHistoryUntilItWorks() async throws {

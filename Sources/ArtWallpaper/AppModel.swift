@@ -33,7 +33,7 @@ import WallpaperCore
     init(home chosen: URL? = nil, dryRun: Bool? = nil, config: URLSessionConfiguration = .ephemeral) throws {
         let environment = ProcessInfo.processInfo.environment
         // Set ART_WALLPAPER_DRY_RUN=1 to try the app without touching the desktop.
-        desktop = dryRun ?? (environment["ART_WALLPAPER_DRY_RUN"] == "1") ? PretendDesktop() : RealDesktop()
+        desktop = Desktop(dryRun ?? (environment["ART_WALLPAPER_DRY_RUN"] == "1") ? PretendDesktop() : RealDesktop())
         home = chosen ?? environment["ART_WALLPAPER_HOME"].map { URL(fileURLWithPath: $0) } ?? URL.applicationSupportDirectory.appendingPathComponent("Art Wallpaper")
         catalogue = try Catalogue.load(from: BundledFiles.catalogue)
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
@@ -291,14 +291,14 @@ import WallpaperCore
             // While paused, only a person's own choice may cover a wallpaper they chose elsewhere. Checked again after any download.
             func isTheirs() -> Bool {
                 guard preferences.paused, cause != .person else { return false }
-                return desktop.picture(on: screen)?.standardizedFileURL.deletingLastPathComponent().path != store.wallpapers.standardizedFileURL.path
+                return desktop.picture(on: screen)?.deletingLastPathComponent().path != store.wallpapers.standardizedFileURL.path
             }
             if isTheirs() { continue }
             let file = try await store.wallpaper(work, screen: ScreenSpec(screen, style: preferences.style), style: preferences.style)
             try Task.checkCancellation()
-            guard !isTheirs(), NSScreen.screens.contains(where: { $0.id == screen.id }), desktop.picture(on: screen)?.standardizedFileURL != file.standardizedFileURL else { continue }
+            guard !isTheirs(), NSScreen.screens.contains(where: { $0.id == screen.id }), desktop.picture(on: screen) != file.standardizedFileURL else { continue }
             try desktop.show(file, on: screen)
-            log("\(desktop is PretendDesktop ? "Would show" : "Showing") \(work.id) on \(screen.localizedName): \(file.path)")
+            log("\(desktop.system is PretendDesktop ? "Would show" : "Showing") \(work.id) on \(screen.localizedName): \(file.path)")
         }
     }
 
