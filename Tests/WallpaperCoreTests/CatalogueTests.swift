@@ -54,4 +54,16 @@ struct BundledCatalogue {
         }
         #expect(Preferences().collections.isSubset(of: Set(catalogue.collections.map(\.id))))
     }
+
+    /// Few paintings in some collections suit the night, or the day. They must still vary, as matching the time of day is on to begin with.
+    @Test func everyCollectionVariesAtEveryTimeOfDay() {
+        #expect(Preferences().matchTimeOfDay)
+        for c in catalogue.collections {
+            let r = Rotation(works: catalogue.works, preferences: prefs { $0.collections = [c.id]; $0.place = Place(name: "", latitude: 0, longitude: 0) }, ratings: Ratings())
+            for hour in [0.0, 6, 12, 18.25] {   // night, dawn, day and dusk on the equator
+                let start = Date(timeIntervalSince1970: 1_799_971_200 + hour * 3600), seen = run(r, changes: 40, every: 1440, from: start).map(\.id)
+                #expect(Set(seen).count >= 8 && !zip(seen, seen.dropFirst()).contains(where: ==), "\(c.name) at \(hour): only \(Set(seen).count)")
+            }
+        }
+    }
 }

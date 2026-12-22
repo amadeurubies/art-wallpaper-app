@@ -35,7 +35,8 @@ public struct Rotation: Sendable {
 
     public func allows(_ id: String, at date: Date, in zone: TimeZone = .current) -> Bool { pool(at: date, in: zone).contains { $0.work.id == id } }
 
-    /// The pool for one time of day. A thin period borrows from its neighbours, so a small collection never sticks on one picture.
+    /// The pool for one time of day. A thin period borrows from its neighbours and then, more rarely, from the rest,
+    /// so a small collection never sticks on a few pictures.
     func pool(at date: Date, in zone: TimeZone) -> [(work: Artwork, factor: Double)] {
         let all = pool
         guard preferences.matchTimeOfDay else { return all.map { ($0, 1) } }
@@ -47,7 +48,8 @@ public struct Rotation: Sendable {
             let have = Set(fitting.map(\.id))
             result += all.filter { !have.contains($0.id) && !Set($0.times).isDisjoint(with: neighbours) }.map { ($0, 0.3) }
         }
-        return result.isEmpty ? all.map { ($0, 1) } : result
+        if result.count < 8 { let have = Set(result.map(\.0.id)); result += all.filter { !have.contains($0.id) }.map { ($0, 0.1) } }
+        return result
     }
 
     /// A weighted random choice. Favourites come round more often, nothing returns until it has rested,

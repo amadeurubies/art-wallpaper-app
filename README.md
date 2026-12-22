@@ -46,7 +46,7 @@ Give paintings one to five stars, or pick between two side by side. Favourites c
 | Wall behind it | Matched to the painting, charcoal, black, gallery white or your own colour |
 | How often | From every 5 minutes to once a day |
 | Quiet hours | Hold one painting between two times |
-| Time of day | Sunrises at dawn, twilight at dusk and moonlight at night, using sunrise and sunset in the nearest city you choose |
+| Time of day | Sunrises at dawn, twilight at dusk and moonlight at night, using sunrise and sunset in the nearest city you choose. This is on to begin with, and you can turn it off |
 | Open at login | On or off |
 
 ## Privacy

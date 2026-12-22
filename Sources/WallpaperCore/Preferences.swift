@@ -13,7 +13,7 @@ public struct Preferences: Codable, Equatable, Sendable {
     // When to change
     public var intervalMinutes: Int = 30
     public var paused: Bool = false
-    public var matchTimeOfDay: Bool = false
+    public var matchTimeOfDay: Bool = true
     public var place: Place = .forCurrentTimeZone()
     public var quietHours: Bool = false
     /// Minutes after midnight.
