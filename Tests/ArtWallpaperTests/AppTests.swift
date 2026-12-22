@@ -5,11 +5,15 @@ import Testing
 @testable import WallpaperCore
 
 /// Stands in for every museum's server, so tests never go online. Addresses say how to behave: /slow/, /missing/, /webpage/.
+/// `delays` and `broken` do the same for paintings from the catalogue, by the last part of their address.
 final class Museum: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var log: [String: (asked: Int, stopped: Int)] = [:]
     static func asked(_ path: String) -> Int { lock.withLock { log[path]?.asked ?? 0 } }
     static func stopped(_ path: String) -> Int { lock.withLock { log[path]?.stopped ?? 0 } }
+    nonisolated(unsafe) private static var delays: [String: Double] = [:], broken: Set<String> = []
+    static func delay(_ w: Artwork, by seconds: Double) { lock.withLock { delays[w.image.lastPathComponent] = seconds } }
+    static func breakLink(_ w: Artwork, _ yes: Bool = true) { lock.withLock { if yes { broken.insert(w.image.lastPathComponent) } else { broken.remove(w.image.lastPathComponent) } } }
     static let picture: Data = {
         let c = CGContext(data: nil, width: 900, height: 600, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
         for x in 0..<90 { c.setFillColor(CGColor(srgbRed: Double(x) / 90, green: 0.4, blue: 0.6, alpha: 1)); c.fill(CGRect(x: x * 10, y: 0, width: 10, height: 600)) }
@@ -22,11 +26,15 @@ final class Museum: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        Self.lock.withLock { Self.log[path, default: (0, 0)].asked += 1 }
-        DispatchQueue.global().asyncAfter(deadline: .now() + (path.contains("/slow/") ? 0.6 : 0.02)) { [self] in
+        let name = request.url!.lastPathComponent
+        let (delay, missing) = Self.lock.withLock {
+            Self.log[path, default: (0, 0)].asked += 1
+            return (Self.delays[name] ?? (path.contains("/slow/") ? 0.6 : 0.02), Self.broken.contains(name) || path.contains("/missing/"))
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + delay) { [self] in
             guard Self.lock.withLock({ if finished { return false }; finished = true; return true }) else { return }
             let page = path.contains("/webpage/")
-            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: path.contains("/missing/") ? 404 : 200, httpVersion: nil, headerFields: ["Content-Type": page ? "text/html" : "image/jpeg"])!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: missing ? 404 : 200, httpVersion: nil, headerFields: ["Content-Type": page ? "text/html" : "image/jpeg"])!, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: page ? Data("<html>Sign in</html>".utf8) : Self.picture)
             client?.urlProtocolDidFinishLoading(self)
         }
@@ -71,6 +79,14 @@ struct Downloads {
         try await Task.sleep(for: .milliseconds(200)); first.cancel()
         #expect(try await second.value.lastPathComponent == "\(id).img")
         #expect(Museum.asked("/slow/\(id)") == 1, "one painting, one download")
+    }
+
+    @Test func finishedWallpapersDoNotPileUp() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        let store = try ImageStore(home: home, userAgent: "test", config: Museum.config), w = work("many"), last = ScreenSpec(width: 340, height: 200)
+        for i in 1...34 { _ = try await store.wallpaper(w, screen: ScreenSpec(width: 306 + i, height: 200), style: Style()) }
+        let left = try FileManager.default.contentsOfDirectory(atPath: store.wallpapers.path)
+        #expect(left.count == 30 && left.contains(Renderer.fileName(w, last, Style())))
     }
 
     @Test func errorsAndWebPagesAreNotSaved() async throws {
@@ -151,5 +167,137 @@ struct Downloads {
         #expect(try m.readRatings(from: first) == before)
         try m.replaceRatings(with: before); m.rate(m.own[0], 2)
         let second = try #require(try m.replaceRatings(with: Ratings())); #expect(first != second)
+    }
+
+    // MARK: Things that happen while a painting is on its way
+
+    func pretend(_ m: AppModel) -> PretendDesktop { m.desktop as! PretendDesktop }
+    /// Acts as someone choosing another wallpaper in System Settings.
+    func chooseElsewhere(_ m: AppModel) -> URL { let u = URL(fileURLWithPath: "/elsewhere/beach.jpg"); for s in NSScreen.screens { pretend(m).pictures[s.id] = u }; return u }
+    func onDesktop(_ m: AppModel) -> Set<URL> { Set(pretend(m).pictures.values) }
+
+    @Test func aPausedChangeStaysStoppedEvenIfItsDownloadFails() async throws {
+        defer { done() }
+        let m = try await model(own: 3), w = m.catalogue.works[1]; Museum.delay(w, by: 0.6); Museum.breakLink(w); defer { Museum.breakLink(w, false); Museum.delay(w, by: 0.02) }
+        await show(m, m.own[0])
+        let gallery = Task { try? await m.store.original(w) }   // shares the download, which therefore carries on
+        m.show(w, by: .timer); try await Task.sleep(for: .milliseconds(150)); m.preferences.paused = true
+        #expect(!m.busy); _ = await gallery.value; try await Task.sleep(for: .milliseconds(300))
+        #expect(m.current?.id == m.own[0].id && m.problem == nil && m.nextChange == nil && !m.busy)
+    }
+
+    @Test(arguments: [false, true]) func aPictureRemovedOnItsWayNeverArrives(paused: Bool) async throws {
+        defer { done() }
+        let m = try await model(own: 3), before = m.own[0], gone = m.own[1]; await show(m, before); m.preferences.paused = paused
+        m.show(gone); m.removeOwn(gone); await eventually("settled") { !m.busy }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(m.current != nil && m.current?.id != gone.id && !m.saved.history.contains { $0.id == gone.id })
+        #expect(!onDesktop(m).contains { $0.lastPathComponent.hasPrefix(gone.id) })
+        if paused { #expect(m.current?.id == before.id, "nothing else should change while paused") }
+        #expect(try FileManager.default.subpathsOfDirectory(atPath: home.path).filter { $0.contains(gone.id) }.isEmpty)
+    }
+
+    @Test func aPaintingHiddenOnItsWayNeverArrives() async throws {
+        defer { done() }
+        let m = try await model(own: 2), w = m.catalogue.works[2]; Museum.delay(w, by: 0.6); defer { Museum.delay(w, by: 0.02) }
+        await show(m, m.own[0]); m.show(w); try await Task.sleep(for: .milliseconds(100)); m.setHidden(w, true)
+        try await Task.sleep(for: .milliseconds(900)); #expect(m.current != nil && m.current?.id != w.id && !m.busy)
+    }
+
+    @Test func whilePausedAWallpaperChosenElsewhereIsLeftAlone() async throws {
+        defer { done() }
+        let m = try await model(own: 4); await show(m, m.own[0]); m.preferences.paused = true
+        let theirs = chooseElsewhere(m)
+        m.removeOwn(m.own[0]); await eventually("another becomes current") { m.current != nil && !m.busy }; #expect(onDesktop(m) == [theirs])
+        m.setHidden(m.current!, true); await eventually("settled") { !m.busy }; #expect(onDesktop(m) == [theirs])
+        m.preferences.style.showLabel.toggle(); try await Task.sleep(for: .milliseconds(1000)); #expect(onDesktop(m) == [theirs])
+        let w = m.own.first { !m.ratings.isHidden($0.id) }!; await show(m, w); #expect(!onDesktop(m).contains(theirs), "their own choice in the app still counts")
+        _ = chooseElsewhere(m); m.preferences.paused = false; await eventually("resuming brings the painting back") { !onDesktop(m).contains(theirs) }
+    }
+
+    @Test func theTimerWaitsForAPersonsChoice() async throws {
+        defer { done() }
+        let m = try await model(own: 2), w = m.catalogue.works[3]; Museum.delay(w, by: 0.6); defer { Museum.delay(w, by: 0.02) }
+        m.show(w); try await Task.sleep(for: .milliseconds(100)); m.tick()   // a change is due, as nothing has been shown yet
+        await eventually("settled") { !m.busy }; #expect(m.saved.history.map(\.id) == [w.id])
+        m.show(m.own[0]); m.tick(); await eventually("settled") { !m.busy }; #expect(m.saved.history.map(\.id) == [w.id, m.own[0].id])
+    }
+
+    @Test func aNewStyleWaitsForAPersonsChoice() async throws {
+        defer { done() }
+        let m = try await model(own: 2), w = m.catalogue.works[5]; Museum.delay(w, by: 1.2); defer { Museum.delay(w, by: 0.02) }
+        await show(m, m.own[0]); let asked = Museum.asked(w.image.path)
+        m.show(w); try await Task.sleep(for: .milliseconds(100)); m.preferences.style.showLabel.toggle()   // redraws after 0.6 s, while w is still downloading
+        await eventually("their choice arrives") { m.current?.id == w.id && !m.busy }
+        #expect(Museum.asked(w.image.path) == asked + 1, "the download must not start again")
+        let screen = NSScreen.screens[0], expected = try await m.store.wallpaper(w, screen: ScreenSpec(screen, style: m.preferences.style), style: m.preferences.style)
+        await eventually("then the new style is drawn") { pretend(m).picture(on: screen) == expected }
+    }
+
+    @Test func goingBackKeepsTheHistoryUntilItWorks() async throws {
+        defer { done() }
+        let m = try await model(own: 1), w = m.catalogue.works[4]; await show(m, w); await show(m, m.own[0])
+        for folder in ["Originals", "Wallpapers"] { for f in try FileManager.default.contentsOfDirectory(at: home.appendingPathComponent(folder), includingPropertiesForKeys: nil) { try FileManager.default.removeItem(at: f) } }
+        Museum.breakLink(w); let before = m.saved.history, next = m.nextChange
+        m.previous(); await eventually("fails") { !m.busy }
+        #expect(m.saved.history == before && m.current?.id == m.own[0].id && m.problem != nil && m.nextChange == next)
+        Museum.breakLink(w, false); m.previous(); await eventually("works now") { m.current?.id == w.id && !m.busy }
+        #expect(m.saved.history == Array(before.dropLast()) && m.problem == nil)
+    }
+
+    @Test func previousWorksWhileTheNextPaintingDownloads() async throws {
+        defer { done() }
+        let m = try await model(own: 1), works = m.catalogue.works.filter { $0.collections.contains(m.catalogue.collections[0].id) }
+        for w in works.dropFirst(2) { Museum.delay(w, by: 1.5) }; defer { for w in works { Museum.delay(w, by: 0.02) } }
+        await show(m, works[0]); m.preferences.collections = [m.catalogue.collections[0].id]; await show(m, works[1]); await show(m, works[1])
+        let next = try #require(m.saved.upcoming); #expect(!kept().contains(next) && m.canGoBack)
+        m.previous(); await eventually("back to a different painting") { m.current?.id == works[0].id && !m.busy }
+    }
+
+    @Test func aHiddenPaintingSomeoneAsksForStays() async throws {
+        defer { done() }
+        let m = try await model(own: 3), w = m.own[2]; await show(m, m.own[0]); m.setHidden(w, true); await show(m, w)
+        m.tick(); await eventually("settled") { !m.busy }; #expect(m.current?.id == w.id)
+    }
+
+    // MARK: Storage and saving
+
+    func fill(_ names: [String], megabytes: UInt64) throws {
+        for n in names { let f = home.appendingPathComponent("Originals/\(n).img"); FileManager.default.createFile(atPath: f.path, contents: nil); let h = try FileHandle(forWritingTo: f); try h.truncate(atOffset: megabytes * 1_000_000); try h.close() }
+    }
+    func kept() -> Set<String> { Set(((try? FileManager.default.contentsOfDirectory(atPath: home.appendingPathComponent("Originals").path)) ?? []).map { String($0.dropLast(4)) }) }
+
+    @Test func aLowerLimitAppliesEvenBeforeStart() async throws {
+        defer { done() }
+        let m = try AppModel(home: home, dryRun: true, config: Museum.config); m.start(); try await Task.sleep(for: .milliseconds(200))
+        try fill(["a", "b", "c"], megabytes: 100); m.preferences.storageLimitMB = 250; await eventually("one deleted") { kept().count == 2 }
+    }
+
+    @Test func browsingNeverDeletesTheCurrentOrNextPainting() async throws {
+        defer { done() }
+        let m = try await model(own: 1), works = m.catalogue.works.filter { $0.collections.contains(m.catalogue.collections[0].id) }
+        await show(m, works[0]); m.preferences.collections = [m.catalogue.collections[0].id]; await show(m, works[1])
+        m.previous(); await eventually("back") { m.current?.id == works[0].id && !m.busy }
+        await eventually("the next one is ready") { m.saved.upcoming.map { kept().contains($0) } == true }
+        m.preferences.storageLimitMB = 0; try await Task.sleep(for: .milliseconds(200))
+        let seen = m.catalogue.works.filter { ![works[0].id, works[1].id, m.saved.upcoming].contains($0.id) }.prefix(3)
+        for w in seen { _ = try await m.store.original(w) }
+        #expect(kept() == [works[0].id, m.saved.upcoming!, seen.last!.id])
+    }
+
+    @Test func ratingsThatCannotBeSavedAreNotReplaced() async throws {
+        defer { done() }
+        let m = try await model(own: 1); m.rate(m.own[0], 5); let before = m.ratings, file = home.appendingPathComponent("ratings.json")
+        try FileManager.default.removeItem(at: file); try FileManager.default.createDirectory(at: file.appendingPathComponent("in the way"), withIntermediateDirectories: true)
+        #expect(throws: (any Error).self) { try m.replaceRatings(with: Ratings()) }
+        #expect(m.ratings == before)
+    }
+
+    @Test(arguments: [false, true]) func loadedRatingsThatHideTheCurrentPaintingReplaceIt(paused: Bool) async throws {
+        defer { done() }
+        let m = try await model(own: 2), hidden = m.own[0]; await show(m, hidden); m.preferences.paused = paused
+        var new = Ratings(); new.setHidden(true, for: hidden.id); try m.replaceRatings(with: new)
+        await eventually("replaced") { m.current?.id == m.own[1].id && !m.busy }; m.tick(); await eventually("settled") { !m.busy }
+        #expect(m.current?.id == m.own[1].id && !onDesktop(m).contains { $0.lastPathComponent.hasPrefix(hidden.id) })
     }
 }

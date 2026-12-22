@@ -81,6 +81,7 @@ public actor ImageStore {
             return file
         }
         let original = try await original(work)
+        defer { tidy() }
         try autoreleasepool {
             let image = try Renderer.loadImage(original, trim: work.trim, maxPixels: max(screen.width, screen.height) * 5 / 4)
             try Renderer.write(try Renderer.render(image, of: work, on: screen, style: style), to: file)
@@ -103,13 +104,15 @@ public actor ImageStore {
     public func removeOwn(_ work: Artwork) {
         guard work.image.isFileURL, work.image.deletingLastPathComponent().standardizedFileURL == home.appendingPathComponent("Own").standardizedFileURL else { return }
         try? FileManager.default.removeItem(at: work.image)
-        // Finished wallpapers are named after the work, so none of a removed picture is left behind.
-        for f in files("Wallpapers") where f.url.lastPathComponent.hasPrefix(work.id + "-") { try? FileManager.default.removeItem(at: f.url) }
+    }
+    /// Deletes finished wallpapers of pictures that have been removed. Files are named after the work: own-<UUID>-….
+    public func removeWallpapers(ofOwnExcept ids: Set<String>) {
+        for f in files("Wallpapers") where f.url.lastPathComponent.hasPrefix("own-") && !ids.contains(String(f.url.lastPathComponent.prefix(40))) { try? FileManager.default.removeItem(at: f.url) }
     }
 
     public func bytesUsed() -> Int { files("Originals").reduce(0) { $0 + $1.size } + files("Wallpapers").reduce(0) { $0 + $1.size } }
 
-    /// Sets how much to keep on disk, and the works never to delete. Applied now and after every download.
+    /// Sets how much to keep on disk, and the works never to delete. Applied now, and after every download or drawing.
     public func setLimit(_ bytes: Int, keeping ids: Set<String> = []) { limit = bytes; keep = ids; tidy() }
 
     /// Deletes the least recently used files above the limit: downloads first, because other Spaces may still show recent wallpapers.

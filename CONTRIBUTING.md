@@ -33,7 +33,7 @@ To pass these to the built app, use `open -n --env NAME=value "dist/Art Wallpape
 swift test
 ```
 
-`WallpaperCoreTests` covers when changes fall (including clock changes), how often favourites appear, whether labels can be read, and the catalogue's rules. `ArtWallpaperTests` covers the app's own state: starting, pausing, going back, removing pictures and downloading. It uses a stand-in for the museums' servers and never touches your desktop. Nothing tests the last step, handing the finished file to macOS, so check that by eye.
+`WallpaperCoreTests` covers when changes fall (including clock changes), how often favourites appear, whether labels can be read, and the catalogue's rules. `ArtWallpaperTests` covers the app's own state: starting, pausing, going back, removing pictures, downloading, and what happens when two of these overlap. It uses a stand-in for the museums' servers and a pretend desktop, so it never goes online or changes your wallpaper. Nothing tests the last step, handing the finished file to macOS, so check that by eye.
 
 Two things to know before you edit:
 

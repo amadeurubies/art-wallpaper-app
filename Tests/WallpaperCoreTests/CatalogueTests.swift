@@ -22,9 +22,9 @@ struct BundledCatalogue {
             #expect(w.source != nil, "\(w.id) has no page stating its licence")
             let made = Self.years(w.date).max()
             // The last year in "Dutch, 1853–1890" is the year of death. "Active 1607–21" doesn't say.
-            let died = w.life?.contains("active") == true ? nil : Self.years(w.life).max()
+            let died = w.life?.lowercased().contains("active") == true ? nil : Self.years(w.life).max()
             if let made { #expect(made <= 1930, "\(w.id) was made in \(made)") }
-            if let died { #expect(died <= 1955, "\(w.id): artist died in \(died)") } else { #expect((made ?? 9999) <= 1850, "\(w.id): no year of death, and too recent to be sure") }
+            if let died { #expect(died <= 1955, "\(w.id): artist died in \(died)") } else { #expect((made ?? 9999) < 1850, "\(w.id): no year of death, and too recent to be sure") }
             if made == nil { #expect((died ?? 9999) <= 1930, "\(w.id): undated, and the artist lived past 1930") }
         }
     }

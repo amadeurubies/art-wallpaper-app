@@ -101,7 +101,7 @@ struct AboutPane: View {
         do {
             let kept = try model.replaceRatings(with: new)
             message = done + (kept.map { " Your earlier ratings are in \(($0.path as NSString).abbreviatingWithTildeInPath)." } ?? "")
-        } catch { message = "Nothing was changed, because your present ratings couldn’t be saved first: \(error.localizedDescription)" }
+        } catch { message = "Error: Nothing was changed, because the ratings couldn’t be saved. \(error.localizedDescription)" }
     }
 
     private func report(_ success: String, _ action: () throws -> Void) { do { try action(); message = success.isEmpty ? nil : success } catch { message = "Error: \(error.localizedDescription)" } }

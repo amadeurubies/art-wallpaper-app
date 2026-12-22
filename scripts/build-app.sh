@@ -55,13 +55,21 @@ if grep -rqF "$HOME" "$app"; then echo "The app contains your home folder's path
 echo "Built $app and dist/Art-Wallpaper-$version.zip"
 
 if [ "${1:-}" = "--install" ]; then
-    target="/Applications/Art Wallpaper.app"; staged="/Applications/.Art Wallpaper (installing).app"
+    target="/Applications/Art Wallpaper.app"
     if [ -e "$target" ] && [ "$(plutil -extract CFBundleIdentifier raw "$target/Contents/Info.plist" 2>/dev/null)" != "io.github.amadeurubies.art-wallpaper" ]; then
         echo "Applications already has a different app called Art Wallpaper. Move or rename it, then try again." >&2; exit 1
     fi
-    # Copy first, so that a failed copy leaves the old version in place.
-    rm -rf "$staged"; ditto "$app" "$staged"
+    # The old version is deleted only once the new one is in place. If anything fails before that, it is put back.
+    work="$(mktemp -d "$(dirname "$target")/.art-wallpaper-install.XXXXXX")"
+    finish() {
+        if [ ! -e "$target" ] && [ -e "$work/old.app" ] && ! mv "$work/old.app" "$target"; then echo "Your earlier copy is in $work." >&2; return; fi
+        rm -rf "$work"
+    }
+    trap finish EXIT
+    trap 'exit 1' INT TERM HUP
+    ditto "$app" "$work/new.app"
     pkill -f "^$target/Contents/MacOS/ArtWallpaper" || true
-    rm -rf "$target"; mv "$staged" "$target"
+    if [ -e "$target" ]; then mv "$target" "$work/old.app"; fi
+    mv "$work/new.app" "$target"
     open "$target"
 fi
