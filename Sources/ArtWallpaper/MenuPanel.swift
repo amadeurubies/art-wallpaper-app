@@ -13,7 +13,7 @@ struct MenuPanel: View {
                 Hint("Choose what you’d like to see, then press Start.")
                 Button("Choose collections") { open(.collections) }.buttonStyle(PrimaryButton())
             }
-            if let problem = model.problem { Text("Note: " + problem).font(.callout).foregroundStyle(Ink.text).padding(8).frame(maxWidth: .infinity, alignment: .leading).background(Ink.panel, in: RoundedRectangle(cornerRadius: 4)) }
+            ProblemNote().font(.callout).padding(8).background(Ink.panel, in: RoundedRectangle(cornerRadius: 4))
             if model.preferences.started {
                 HStack {
                     Button("Previous") { model.previous() }.disabled(!model.canGoBack)

@@ -308,4 +308,91 @@ struct Downloads {
         await eventually("replaced") { m.current?.id == m.own[1].id && !m.busy }; m.tick(); await eventually("settled") { !m.busy }
         #expect(m.current?.id == m.own[1].id && !onDesktop(m).contains { $0.lastPathComponent.hasPrefix(hidden.id) })
     }
+
+    // MARK: What someone has turned away must not come back
+
+    @Test(arguments: [false, true]) func aHiddenPictureWithNothingToReplaceItIsNotDrawnAgain(replacementFails: Bool) async throws {
+        defer { done() }
+        let m = try await model(own: 1), hidden = m.own[0], c = m.catalogue.collections[1].id, broken = m.catalogue.works.filter { $0.collections.contains(c) }
+        await show(m, hidden)
+        if replacementFails { for w in broken { Museum.breakLink(w) }; m.preferences.collections = ["own", c] }; defer { for w in broken { Museum.breakLink(w, false) } }
+        m.setHidden(hidden, true); await eventually("settled") { !m.busy }; #expect(m.problem != nil)
+        let theirs = chooseElsewhere(m); m.tick(); m.preferences.style.showLabel.toggle(); try await Task.sleep(for: .milliseconds(900)); await eventually("settled") { !m.busy }
+        #expect(onDesktop(m) == [theirs])
+        m.setHidden(hidden, false); m.tick(); await eventually("allowed again") { !m.busy && !onDesktop(m).contains(theirs) }
+    }
+
+    @Test func aHiddenPictureIsReplacedWhenTheAppStartsAgain() async throws {
+        defer { done() }
+        let first = try await model(own: 2), hidden = first.own[0]; await show(first, hidden)
+        var r = Ratings(); r.setHidden(true, for: hidden.id); try JSONEncoder().encode(r).write(to: home.appendingPathComponent("ratings.json"))
+        let m = try AppModel(home: home, dryRun: true, config: Museum.config); #expect(m.current?.id == hidden.id && m.nextChange! > Date())
+        m.start(); await eventually("replaced at once") { m.current?.id == first.own[1].id && !m.busy }
+    }
+
+    @Test func aFailedImportDoesNotTurnTheCollectionOn() async throws {
+        defer { done() }
+        let m = try await model(own: 1), w = m.catalogue.works[6]; await show(m, w); m.preferences.collections = []; m.next(); #expect(m.problem != nil)
+        let bad = home.appendingPathComponent("bad.jpg"); try Data("not a picture".utf8).write(to: bad); m.addPictures([bad])
+        await eventually("reported") { m.problem?.contains("bad.jpg") == true }; try await Task.sleep(for: .milliseconds(300))
+        #expect(m.preferences.collections.isEmpty && m.current?.id == w.id && !m.busy)
+        m.preferences.collections = ["own"]; await eventually("starts again") { m.current?.id == m.own[0].id && !m.busy }; #expect(m.problem?.contains("bad.jpg") == true && m.canDismiss, "a success on the desktop must not hide it"); m.dismiss(); #expect(!m.canDismiss)
+    }
+
+    @Test func aPaintingGivenOneStarDoesNotComeBack() async throws {
+        defer { done() }
+        let m = try await model(own: 3); for w in m.own { await show(m, w) }
+        m.rate(m.own[1], 1); m.previous(); await eventually("skips it") { m.current?.id == m.own[0].id && !m.busy }
+        m.preferences.hideOneStar = false; await show(m, m.own[1]); await show(m, m.own[2]); m.previous(); await eventually("unless they don’t mind") { m.current?.id == m.own[1].id && !m.busy }
+    }
+
+    @Test func aPaintingRuledOutOnItsWayIsReplaced() async throws {
+        defer { done() }
+        let m = try await model(own: 1), c = m.catalogue.collections[2].id, all = m.catalogue.works.filter { $0.collections.contains(c) }, two = Array(all.prefix(2))
+        for w in all.dropFirst(2) { m.setHidden(w, true) }; for w in two { Museum.delay(w, by: 0.6) }; defer { for w in two { Museum.delay(w, by: 0.02) } }
+        m.preferences.collections = [c]; let before = two.map { Museum.asked($0.image.path) }; m.begin(); try await Task.sleep(for: .milliseconds(200))
+        let coming = try #require(two.indices.first { Museum.asked(two[$0].image.path) > before[$0] }); m.rate(two[coming], 1)
+        await eventually("the other one") { m.current != nil && !m.busy }; #expect(m.current?.id == two[1 - coming].id && !m.saved.history.contains { $0.id == two[coming].id })
+    }
+
+    @Test func aPaintingLinedUpForAnotherTimeOfDayIsDropped() async throws {
+        defer { done() }
+        var p = Preferences(); p.started = true; p.matchTimeOfDay = true
+        let catalogue = try Catalogue.load(from: BundledFiles.catalogue), r = Rotation(works: catalogue.works, preferences: p, ratings: Ratings())
+        let wrong = try #require(r.pool.first { !r.allows($0.id, at: Date()) }, "every painting suits this moment")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try JSONEncoder().encode(p).write(to: home.appendingPathComponent("preferences.json"))
+        try JSONEncoder().encode(AppModel.Saved(history: [], next: Date(timeIntervalSinceNow: -36000), upcoming: wrong.id)).write(to: home.appendingPathComponent("history.json"))
+        let m = try AppModel(home: home, dryRun: true, config: Museum.config); m.start(); await eventually("shown") { m.current != nil && !m.busy }
+        #expect(m.current?.id != wrong.id && r.allows(m.current!.id, at: Date()))
+    }
+
+    @Test func aStyleChosenDuringTheFirstDownloadIsUsed() async throws {
+        defer { done() }
+        let m = try AppModel(home: home, dryRun: true, config: Museum.config), w = m.catalogue.works[7]; Museum.delay(w, by: 1.2); defer { Museum.delay(w, by: 0.02) }
+        m.show(w); try await Task.sleep(for: .milliseconds(100)); m.preferences.style.showLabel = false; await eventually("shown") { m.current?.id == w.id }
+        let screen = NSScreen.screens[0], expected = try await m.store.wallpaper(w, screen: ScreenSpec(screen, style: m.preferences.style), style: m.preferences.style).standardizedFileURL
+        await eventually("in the new style") { !m.busy && m.desktop.picture(on: screen) == expected }
+    }
+
+    // MARK: Files that can't be read or saved
+
+    @Test(arguments: [false, true]) func ratingsThatCannotBeReadAreKept(damaged: Bool) async throws {
+        defer { done() }
+        let first = try await model(own: 1); first.rate(first.own[0], 5); let file = home.appendingPathComponent("ratings.json")
+        if damaged { try Data("{".utf8).write(to: file) }; let before = try Data(contentsOf: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        let m = try AppModel(home: home, dryRun: true, config: Museum.config); #expect(m.problem?.contains("ratings") == true && m.canDismiss)
+        m.rate(m.own[0], 2)
+        let kept = try #require(try FileManager.default.contentsOfDirectory(at: home, includingPropertiesForKeys: nil).first { $0.lastPathComponent.hasPrefix("ratings-unreadable") })
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: kept.path); #expect(try Data(contentsOf: kept) == before)
+    }
+
+    @Test func aFailedSaveIsReportedUntilItWorks() async throws {
+        defer { done() }
+        let m = try await model(own: 2), file = home.appendingPathComponent("ratings.json"), obstacle = file.appendingPathComponent("in the way")
+        try FileManager.default.createDirectory(at: obstacle, withIntermediateDirectories: true); m.rate(m.own[0], 5); #expect(m.problem?.contains("ratings") == true)
+        await show(m, m.own[1]); #expect(m.problem?.contains("ratings") == true && !m.canDismiss)
+        try FileManager.default.removeItem(at: file); m.tick(); #expect(m.problem == nil); #expect(try m.readRatings(from: file) == m.ratings)
+    }
 }

@@ -71,5 +71,5 @@ if [ "${1:-}" = "--install" ]; then
     pkill -f "^$target/Contents/MacOS/ArtWallpaper" || true
     if [ -e "$target" ]; then mv "$target" "$work/old.app"; fi
     mv "$work/new.app" "$target"
-    open "$target"
+    open "$target" || echo "Installed, but it didn't open. Try opening it from Applications." >&2
 fi

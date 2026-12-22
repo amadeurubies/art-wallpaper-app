@@ -18,15 +18,22 @@ public struct Rotation: Sendable {
         scores = Scores(ratings)
     }
 
+    /// Everything in the chosen collections that isn't hidden, whatever its stars: what there is to rate.
+    public var candidates: [Artwork] { works.filter { !ratings.isHidden($0.id) && !preferences.collections.isDisjoint(with: $0.collections) } }
+
+    /// Someone has said they don't want to see this one, whichever collections are on.
+    public func isUnwelcome(_ id: String) -> Bool { ratings.isHidden(id) || preferences.hideOneStar && ratings.stars(id) == 1 }
+
     /// Everything the current settings allow, ignoring time of day.
     public var pool: [Artwork] {
-        works.filter { w in
-            guard !ratings.isHidden(w.id), !preferences.collections.isDisjoint(with: w.collections) else { return false }
+        candidates.filter { w in
             let stars = ratings.stars(w.id)
             if preferences.minimumStars > 0 { return (stars ?? 0) >= preferences.minimumStars }
             return !(preferences.hideOneStar && stars == 1)
         }
     }
+
+    public func allows(_ id: String, at date: Date, in zone: TimeZone = .current) -> Bool { pool(at: date, in: zone).contains { $0.work.id == id } }
 
     /// The pool for one time of day. A thin period borrows from its neighbours, so a small collection never sticks on one picture.
     func pool(at date: Date, in zone: TimeZone) -> [(work: Artwork, factor: Double)] {

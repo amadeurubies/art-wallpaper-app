@@ -25,13 +25,13 @@ struct RatePane: View {
     }
 
     private func drawOne() {
-        let left = model.rotation.pool.filter { model.ratings.stars($0.id) == nil && !skipped.contains($0.id) }
+        let left = model.rotation.candidates.filter { model.ratings.stars($0.id) == nil && !skipped.contains($0.id) }
         one = left.randomElement()
     }
     private func drawPair() {
         var rng = SystemRandomNumberGenerator()
         // Compare works already rated when there are enough of them: that is where picks add most.
-        let pool = model.rotation.pool, rated = pool.filter { model.ratings.stars($0.id) != nil }
+        let rotation = model.rotation, pool = rotation.candidates.filter { !rotation.isUnwelcome($0.id) }, rated = pool.filter { model.ratings.stars($0.id) != nil }
         let ids = (rated.count >= 12 ? rated : pool).map(\.id)
         pair = Scores(model.ratings).nextPair(from: ids, avoiding: model.ratings.comparisons, using: &rng).flatMap { p in
             model.artwork(p.0).flatMap { a in model.artwork(p.1).map { (a, $0) } }
@@ -48,6 +48,12 @@ struct RatePane: View {
                 Button("Skip") { skipped.insert(work.id); drawOne() }.keyboardShortcut(.space, modifiers: [])
             }
             Hint("\(model.ratings.ratedCount) rated so far. Keys: 1 to 5 to rate, space to skip.")
+        } else if model.rotation.candidates.isEmpty {
+            Text("There’s nothing to rate yet.").font(.serif(20)).foregroundStyle(Ink.text)
+            Hint("Turn on a collection first.")
+        } else if !skipped.isEmpty {
+            Text("You’ve rated or skipped every painting in your collections.").font(.serif(20)).foregroundStyle(Ink.text)
+            Button("Go through the skipped ones") { skipped = []; drawOne() }
         } else {
             Text("You’ve rated every painting in your collections.").font(.serif(20)).foregroundStyle(Ink.text)
             Hint("Turn on more collections, or compare paintings side by side to refine the order.")

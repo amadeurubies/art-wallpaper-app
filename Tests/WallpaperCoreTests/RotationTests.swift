@@ -179,3 +179,24 @@ struct RatingScores {
         }
     }
 }
+
+struct Choosing {
+    @Test func thereIsStillSomethingToRateWhenOnlyFavouritesAreShown() {
+        var ratings = Ratings(); ratings.setStars(5, for: "a"); ratings.setHidden(true, for: "b")
+        let r = Rotation(works: ["a", "b", "c"].map { work($0) } + [work("d", ["other"])], preferences: prefs { $0.minimumStars = 4 }, ratings: ratings)
+        #expect(r.pool.map(\.id) == ["a"] && r.candidates.map(\.id) == ["a", "c"])
+    }
+
+    @Test func unwelcomeMeansHiddenOrOneStar() {
+        var ratings = Ratings(); ratings.setStars(1, for: "a"); ratings.setHidden(true, for: "b"); ratings.setStars(2, for: "c")
+        func unwelcome(_ hide: Bool) -> [String] { let r = Rotation(works: [], preferences: prefs { $0.hideOneStar = hide }, ratings: ratings); return ["a", "b", "c", "d"].filter(r.isUnwelcome) }
+        #expect(unwelcome(true) == ["a", "b"] && unwelcome(false) == ["b"])
+    }
+
+    @Test func aPaintingIsAllowedOnlyAtItsTimeOfDay() {
+        let works = (0..<10).map { work("day\($0)", times: [.day]) } + (0..<10).map { work("night\($0)", times: [.night]) }
+        let r = Rotation(works: works, preferences: prefs { $0.matchTimeOfDay = true }, ratings: Ratings())
+        let noon = Date(timeIntervalSince1970: 1_800_014_400), midnight = noon.addingTimeInterval(43200)   // 12:00 and 00:00 GMT
+        #expect(r.allows("day0", at: noon, in: .gmt) && !r.allows("night0", at: noon, in: .gmt) && r.allows("night0", at: midnight, in: .gmt) && !r.allows("day0", at: midnight, in: .gmt))
+    }
+}

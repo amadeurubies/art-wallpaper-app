@@ -40,9 +40,7 @@ struct MainWindow: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if let problem = model.problem {
-                    Text("Note: " + problem).foregroundStyle(Ink.text).padding(12).frame(maxWidth: .infinity, alignment: .leading).background(Ink.panel)
-                }
+                ProblemNote().padding(12).background(Ink.panel)
             }
         }
         .background(Ink.paper).tint(Ink.accent).ignoresSafeArea(edges: .top)

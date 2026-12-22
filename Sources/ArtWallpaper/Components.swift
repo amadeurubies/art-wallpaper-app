@@ -144,3 +144,16 @@ struct Hint: View {
     init(_ text: String) { self.text = text }
     var body: some View { Text(text).font(.callout).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true) }
 }
+
+/// What has gone wrong, if anything. Takes no space otherwise.
+struct ProblemNote: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        if let problem = model.problem {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Note: " + problem).foregroundStyle(Ink.text).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                if model.canDismiss { Button("Dismiss") { model.dismiss() }.buttonStyle(.link).foregroundStyle(Ink.text) }
+            }
+        }
+    }
+}

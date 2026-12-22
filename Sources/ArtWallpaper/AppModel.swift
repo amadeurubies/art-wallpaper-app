@@ -16,9 +16,17 @@ import WallpaperCore
     private(set) var own: [Artwork] { didSet { save(own, "own-pictures"); poolChanged() } }
     private(set) var saved: Saved { didSet { save(saved, "history") } }
     private(set) var current: Artwork?
-    private(set) var problem: String?
+    /// Something the person should know. Files come first and stay until dealt with, so that a success on the desktop doesn't hide them.
+    var problem: String? { unsaved.min { $0.key < $1.key }?.value ?? notice ?? trouble }
+    var canDismiss: Bool { unsaved.isEmpty && notice != nil }
+    func dismiss() { notice = nil }
+    private var unsaved: [String: String] = [:]   // by file name; tried again at every tick
+    private var notice: String?                   // stays until dismissed
+    private var trouble: String?                  // with the desktop; the next success clears it
+    private var locked: Set<String> = []          // files that couldn't be read or moved aside, so must never be overwritten
     /// The painting on its way to the desktop. Whoever replaces or drops it cancels its task, so a task that isn't cancelled still owns it.
     private var request: Request?
+    private var unwanted = false      // `current` has been removed or hidden, so it must not be drawn again
     private var redrawAfter = false   // something changed meanwhile, so redraw once the request is over
     private var preparation: (id: String, task: Task<Void, Never>)?
     var busy: Bool { request != nil }
@@ -38,26 +46,39 @@ import WallpaperCore
         catalogue = try Catalogue.load(from: BundledFiles.catalogue)
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
         store = try ImageStore(home: home, userAgent: "ArtWallpaper/\(version) (+https://github.com/amadeurubies/art-wallpaper-app)", config: config)
-        let home = home
+        let home = home; var messages: [String] = [], unreadable: Set<String> = []
         func load<T: Decodable>(_ name: String, _ empty: T) -> T {
             let file = home.appendingPathComponent(name + ".json")
-            guard let data = try? Data(contentsOf: file) else { return empty }
-            if let value = try? JSONDecoder().decode(T.self, from: data) { return value }
+            guard FileManager.default.fileExists(atPath: file.path) else { return empty }
+            if let data = try? Data(contentsOf: file), let value = try? JSONDecoder().decode(T.self, from: data) { return value }
             // Never overwrite a file we can't read: it may hold someone's ratings.
-            try? FileManager.default.moveItem(at: file, to: home.appendingPathComponent("\(name)-unreadable-\(Int(Date().timeIntervalSince1970)).json"))
+            let aside = home.appendingPathComponent("\(name)-unreadable-\(Int(Date().timeIntervalSince1970)).json")
+            if (try? FileManager.default.moveItem(at: file, to: aside)) == nil { unreadable.insert(name) }
+            messages.append("Couldn’t read your \(Self.contents[name]!). The file is kept at \(((unreadable.contains(name) ? file : aside).path as NSString).abbreviatingWithTildeInPath).")
             return empty
         }
         preferences = load("preferences", Preferences()); ratings = load("ratings", Ratings())
         own = load("own-pictures", []); saved = load("history", Saved())
         current = saved.history.last.flatMap { artwork($0.id) }
+        unwanted = current.map { ratings.isHidden($0.id) } ?? false
+        locked = unreadable; notice = messages.isEmpty ? nil : messages.joined(separator: " ")
     }
 
+    private static let contents = ["preferences": "settings", "ratings": "ratings", "own-pictures": "list of your own pictures", "history": "list of paintings shown"]
+
     private func write<T: Encodable>(_ value: T, _ name: String) throws {
+        if locked.contains(name) { throw CocoaError(.fileWriteNoPermission) }
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(value).write(to: home.appendingPathComponent(name + ".json"), options: .atomic)
     }
     private func save<T: Encodable>(_ value: T, _ name: String) {
-        do { try write(value, name) } catch { problem = "Couldn’t save your settings: \(error.localizedDescription)" }
+        do { try write(value, name); if unsaved[name] != nil { unsaved[name] = nil } }
+        catch { unsaved[name] = "Couldn’t save your \(Self.contents[name]!): \(error.localizedDescription)" }
+    }
+    private func saveAgain() {
+        for name in unsaved.keys {
+            switch name { case "preferences": save(preferences, name); case "ratings": save(ratings, name); case "own-pictures": save(own, name); default: save(saved, name) }
+        }
     }
 
     // MARK: Works
@@ -72,8 +93,9 @@ import WallpaperCore
         Task {
             var failed: [String] = []
             for f in files { do { own.append(try await store.addOwn(f)) } catch { failed.append(f.lastPathComponent) } }
-            if own.count > 0 { preferences.collections.insert(Catalogue.ownCollection.id) }
-            if !failed.isEmpty { problem = "Couldn’t read " + failed.joined(separator: ", ") }
+            // Only for pictures just added: someone who turned the collection off may not want the older ones back.
+            if failed.count < files.count { preferences.collections.insert(Catalogue.ownCollection.id) }
+            if !failed.isEmpty { notice = "Couldn’t read " + failed.joined(separator: ", ") }
         }
     }
     func updateOwn(_ work: Artwork) {
@@ -91,7 +113,6 @@ import WallpaperCore
         let shown = current?.id == work.id
         withdraw(work.id)
         if shown, current?.id == work.id { current = nil }
-        if shown, foundNothing, request == nil { problem = "Your desktop may still show the picture you removed. Choose a collection to replace it." }
         // Its wallpapers go once another has taken their place: until then, their address shows that the desktop is ours to change.
         let replacement = request?.task
         Task { await store.removeOwn(work); await replacement?.value; await store.removeWallpapers(ofOwnExcept: Set(own.map(\.id))) }
@@ -100,7 +121,10 @@ import WallpaperCore
     // MARK: Rating
 
     func rate(_ work: Artwork, _ stars: Int?) { ratings.setStars(ratings.stars(work.id) == stars ? nil : stars, for: work.id) }
-    func setHidden(_ work: Artwork, _ hidden: Bool) { ratings.setHidden(hidden, for: work.id); if hidden { withdraw(work.id) } }
+    func setHidden(_ work: Artwork, _ hidden: Bool) {
+        ratings.setHidden(hidden, for: work.id)
+        if hidden { withdraw(work.id) } else if current?.id == work.id { unwanted = false }
+    }
     func compare(_ left: Artwork, _ right: Artwork, result: Double) { ratings.comparisons.append(Comparison(left: left.id, right: right.id, result: result)) }
     func undoComparison() { _ = ratings.comparisons.popLast() }
     func exportRatings(to file: URL) throws { let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]; try e.encode(ratings).write(to: file) }
@@ -132,7 +156,8 @@ import WallpaperCore
     }
     /// What a change does to the list of paintings shown, once it has succeeded.
     private enum Record { case add, keep, back(to: Rotation.Shown) }
-    private struct Request { let work: Artwork, cause: Cause, task: Task<Void, Never> }
+    /// `drawn`: the rotation picked it, rather than a person.
+    private struct Request { let work: Artwork, cause: Cause, drawn: Bool, task: Task<Void, Never> }
 
     var nextChange: Date? { preferences.started && !preferences.paused ? saved.next : nil }
 
@@ -168,6 +193,7 @@ import WallpaperCore
     }
 
     func tick() {
+        saveAgain()
         // While paused, leave the desktop alone: the person may have picked another wallpaper in System Settings.
         guard preferences.started, !preferences.paused else { return }
         // Never cut short a painting on its way. When it is over, `settle` comes back here if need be.
@@ -175,34 +201,37 @@ import WallpaperCore
         let due = saved.next.map { $0 <= Date() } ?? true
         // A date far ahead means the clock or the interval changed since it was set.
         let stale = saved.next.map { $0.timeIntervalSinceNow > Double(preferences.intervalMinutes) * 60 + 86400 } ?? false
-        if due || stale || current == nil { advance(by: .timer) } else { redraw(); schedule(at: saved.next!) }
+        if due || stale || current == nil || unwanted { advance(by: .timer) } else { redraw(); schedule(at: saved.next!) }
     }
 
     func next() { advance(by: .person) }
 
     func previous() { if let entry = earlier { show(artwork(entry.id)!, .back(to: entry), by: .person) } }
     var canGoBack: Bool { earlier != nil && (request == nil || request?.cause == .redraw) }
-    /// The last painting shown before this one, skipping anything since removed or hidden.
+    /// The last painting shown before this one, skipping anything since removed, hidden or given one star.
     private var earlier: Rotation.Shown? {
-        saved.history.last { $0.id != current?.id && artwork($0.id) != nil && !ratings.isHidden($0.id) }
+        let rotation = rotation
+        return saved.history.last { $0.id != current?.id && artwork($0.id) != nil && !rotation.isUnwelcome($0.id) }
     }
 
     private func advance(by cause: Cause) {
         let now = Date(); var rng = SystemRandomNumberGenerator()
-        let rotation = rotation, allowed = Set(rotation.pool.map(\.id))
-        let ready = saved.upcoming.flatMap { allowed.contains($0) && $0 != current?.id ? artwork($0) : nil }
+        let rotation = rotation
+        // The one lined up may have been meant for another time of day, if the Mac has been asleep.
+        let ready = saved.upcoming.flatMap { $0 != current?.id && rotation.allows($0, at: now) ? artwork($0) : nil }
         guard let pick = ready ?? rotation.next(at: now, after: saved.history, using: &rng) else {
-            problem = "Nothing to show. Choose a collection, or relax the star filter."; foundNothing = true
+            trouble = "Nothing to show. Choose a collection, or relax the star filter."; foundNothing = true
             if !preferences.paused { saved.next = Rotation.nextChange(after: now, preferences: preferences); schedule(at: saved.next!) }
             return
         }
         foundNothing = false; saved.upcoming = nil
-        show(pick, .add, by: cause)
+        show(pick, .add, by: cause, drawn: true)
     }
 
-    /// The painting lined up may no longer fit. If the rotation had run dry, start it again as soon as there is something to show.
+    /// The painting lined up, or drawn and on its way, may no longer fit. If the rotation had run dry, start it again as soon as there is something to show.
     private func poolChanged() {
         saved.upcoming = nil
+        if let r = request, r.drawn, !rotation.pool.contains(where: { $0.id == r.work.id }) { drop(); advance(by: r.cause) }
         if foundNothing, preferences.started, !preferences.paused, !rotation.pool.isEmpty { advance(by: .timer) }
     }
 
@@ -210,9 +239,11 @@ import WallpaperCore
     private func withdraw(_ id: String) {
         let coming = request?.work.id == id, shown = current?.id == id
         guard preferences.started, coming || shown else { return }
+        if shown { unwanted = true }
         if coming { drop() } else if request?.cause == .person || request?.cause == .replacement { return }   // that will take its place
         // While paused, the painting before it stays; it only needs putting back on any screen the other had reached.
         if !shown, preferences.paused { redraw() } else { advance(by: .replacement) }
+        if shown, request == nil { trouble = "There’s nothing else to show, so your desktop may still show the last picture. Choose a collection to replace it." }
     }
 
     private func drop() { request?.task.cancel(); request = nil; redrawAfter = false }
@@ -220,11 +251,11 @@ import WallpaperCore
     /// Shows a work now. The rotation carries on from it at the next change.
     func show(_ work: Artwork, by cause: Cause = .person) { show(work, .add, by: cause) }
 
-    private func show(_ work: Artwork, _ record: Record, by cause: Cause, isSpare: Bool = false) {
+    private func show(_ work: Artwork, _ record: Record, by cause: Cause, drawn: Bool = false, isSpare: Bool = false) {
         if !preferences.started { preferences.started = true }   // choosing a painting counts as starting
         drop()
         if cause != .redraw, preparation?.id != work.id { stopPreparing() }
-        request = Request(work: work, cause: cause, task: Task {
+        request = Request(work: work, cause: cause, drawn: drawn, task: Task {
             do { try await apply(work, by: cause) } catch {
                 if !Task.isCancelled { failed(work, error, record, by: cause, isSpare: isSpare) }
                 return
@@ -235,8 +266,8 @@ import WallpaperCore
     }
 
     private func succeeded(_ work: Artwork, _ record: Record, isSpare: Bool) {
-        request = nil; current = artwork(work.id) ?? work   // its label may have been edited meanwhile
-        if !foundNothing, !isSpare { problem = nil }
+        request = nil; unwanted = false; current = artwork(work.id) ?? work   // its label may have been edited meanwhile
+        if !foundNothing, !isSpare { trouble = nil }
         var s = saved
         switch record {
         case .add:
@@ -256,18 +287,18 @@ import WallpaperCore
         log("Couldn’t show \(work.id): \(error)")
         request = nil
         let again = Date(timeIntervalSinceNow: 300)
-        problem = "Couldn’t show “\(work.title)”. " + (preferences.paused ? "Check your internet connection, or choose another painting." : "Trying again in five minutes.")
+        trouble = "Couldn’t show “\(work.title)”. " + (preferences.paused ? "Check your internet connection, or choose another painting." : "Trying again in five minutes.")
         switch record {
         case .add:
             saved.upcoming = nil
             // Offline: carry on with paintings already downloaded.
             if !isSpare, let spare = rotation.pool.filter({ store.hasOriginal($0) && $0.id != current?.id && $0.id != work.id }).randomElement() {
-                problem = "Couldn’t download “\(work.title)”, so here is one you already have."
-                show(spare, .add, by: cause, isSpare: true); return
+                trouble = "Couldn’t download “\(work.title)”, so here is one you already have."
+                show(spare, .add, by: cause, drawn: true, isSpare: true); return
             }
             if !preferences.paused { saved.next = again; schedule(at: again) }
         case .keep: if !preferences.paused { schedule(at: min(saved.next ?? again, again)) }
-        case .back: problem = "Couldn’t go back to “\(work.title)”. Check your internet connection, then try again."
+        case .back: trouble = "Couldn’t go back to “\(work.title)”. Check your internet connection, then try again."
         }
         settle()
     }
@@ -282,8 +313,8 @@ import WallpaperCore
 
     /// Draws the present painting again, for a new style, screen or Space.
     private func redraw() {
-        guard let current else { return }
-        if let request, request.cause != .redraw { redrawAfter = true } else { show(current, .keep, by: .redraw) }
+        if let request, request.cause != .redraw { redrawAfter = true; return }
+        if let current, !unwanted { show(current, .keep, by: .redraw) }
     }
 
     private func apply(_ work: Artwork, by cause: Cause) async throws {
@@ -306,7 +337,7 @@ import WallpaperCore
     private func prepareNext() {
         guard !preferences.paused, let at = saved.next else { return }
         var rng = SystemRandomNumberGenerator()
-        let ready = saved.upcoming.flatMap { id in rotation.pool.first { $0.id == id && id != current?.id } }
+        let ready = saved.upcoming.flatMap { $0 != current?.id && rotation.allows($0, at: at) ? artwork($0) : nil }
         guard let pick = ready ?? rotation.next(at: at, after: saved.history, using: &rng) else { return }
         if saved.upcoming != pick.id { saved.upcoming = pick.id }
         if preparation?.id == pick.id { return }
@@ -351,7 +382,7 @@ import WallpaperCore
         set {
             withMutation(keyPath: \.opensAtLogin) {
                 do { if newValue { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
-                catch { problem = "Couldn’t change the login setting: \(error.localizedDescription)" }
+                catch { notice = "Couldn’t change the login setting: \(error.localizedDescription)" }
             }
         }
     }
